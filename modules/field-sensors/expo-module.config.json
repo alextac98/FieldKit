@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["FieldSensorsModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.fieldsensors.FieldSensorsModule"]
+  }
+}
