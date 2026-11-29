@@ -7,6 +7,11 @@ const INCH = 0.0254;
 /** Format a distance for guidance. Long distances coarse, short ones fine. */
 export function formatDistance(m: number, units: UnitSystem): string {
   const a = Math.abs(m);
+  // Far away (e.g. still driving to the field): kilometers or miles.
+  const MILE = 1609.344;
+  if (units === 'metric' && a >= 1000) return `${a >= 10000 ? Math.round(a / 1000) : (a / 1000).toFixed(1)} km`;
+  if (units === 'imperial' && a >= 1000 * YARD)
+    return `${a >= 10 * MILE ? Math.round(a / MILE) : (a / MILE).toFixed(1)} mi`;
   if (units === 'metric') {
     if (a >= 10) return `${Math.round(a)} m`;
     if (a >= 1) return `${a.toFixed(1)} m`;

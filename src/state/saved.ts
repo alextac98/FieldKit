@@ -1,6 +1,6 @@
 import { File, Paths } from 'expo-file-system';
 
-import type { SavedField } from '../core/saved';
+import { migrateSaved, type SavedField } from '../core/saved';
 import { Store } from './store';
 
 export interface SavedState {
@@ -23,8 +23,9 @@ export function loadSaved(): Promise<void> {
   loading ??= (async () => {
     try {
       const f = file();
-      const fields = f.exists ? (JSON.parse(await f.text()) as SavedField[]) : [];
-      savedStore.set({ loaded: true, fields: fields.filter((x) => x?.version === 1), error: null });
+      const raw = f.exists ? (JSON.parse(await f.text()) as unknown[]) : [];
+      const fields = (Array.isArray(raw) ? raw : []).map(migrateSaved).filter((x): x is SavedField => x != null);
+      savedStore.set({ loaded: true, fields, error: null });
     } catch (e) {
       savedStore.set({ loaded: true, fields: [], error: e instanceof Error ? e.message : String(e) });
     }
@@ -41,6 +42,11 @@ async function persist(fields: SavedField[]): Promise<void> {
   } catch (e) {
     savedStore.set((s) => ({ ...s, error: e instanceof Error ? e.message : String(e) }));
   }
+}
+
+/** A short random id for a saved field or a session. */
+export function newId(): string {
+  return `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
 }
 
 /** Insert or replace (by id), keeping newest first. */

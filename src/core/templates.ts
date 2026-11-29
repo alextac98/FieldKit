@@ -105,8 +105,8 @@ export type ConeKind = 'corner' | 'goal' | 'brick';
 
 /**
  * A cone in field coordinates: x along the sideline from corner A's back line
- * (0) to the far back line (length); y across from field 1's A–B sideline (0)
- * toward its C–D sideline (width) and on to any extra fields beyond it.
+ * (0) to the far back line (length); y across from the A–B sideline (0) to the
+ * C–D sideline (width).
  */
 export interface ConeSpec {
   id: string;
@@ -115,56 +115,22 @@ export interface ConeSpec {
   description: string;
   fx: number;
   fy: number;
-  /** 1-based field number (fields sit side by side across the width). */
-  field: number;
 }
 
-/** Fields side by side. One field is the usual case. */
-export interface FieldArrangement {
-  fields: number;
-  /** Gap between neighboring fields' sidelines, m. */
-  gap: number;
-}
-
-export const MAX_FIELDS = 4;
-
-/**
- * Cone id for a base letter on a field: field 1 keeps the plain letters
- * ("A", "G1"); later fields get a number prefix ("2A", "3G1").
- */
-export function coneId(base: string, field: number): string {
-  return field === 1 ? base : `${field}${base}`;
-}
-
-/** Offset across the width (m) of field `k`'s A–B sideline. */
-export function fieldOffset(t: FieldTemplate, k: number, gap: number): number {
-  return (k - 1) * (t.width + gap);
-}
-
-/** Total width (m) of the arrangement. */
-export function totalWidth(t: FieldTemplate, a: FieldArrangement): number {
-  return a.fields * t.width + (a.fields - 1) * a.gap;
-}
-
-export function buildCones(t: FieldTemplate, set: ConeSet, arrangement: Partial<FieldArrangement> = {}): ConeSpec[] {
-  const fields = Math.max(1, Math.min(MAX_FIELDS, Math.round(arrangement.fields ?? 1)));
-  const gap = Math.max(0, arrangement.gap ?? 0);
-  const out: ConeSpec[] = [];
-  for (let k = 1; k <= fields; k++) out.push(...fieldCones(t, set, k, fieldOffset(t, k, gap), fields > 1));
-  return out;
-}
-
-function fieldCones(t: FieldTemplate, set: ConeSet, k: number, y0: number, multi: boolean): ConeSpec[] {
+export function buildCones(t: FieldTemplate, set: ConeSet): ConeSpec[] {
   const L = t.length;
   const W = t.width;
   const Z = t.endZone;
-  const pre = multi ? `Field ${k}: ` : '';
-  const c = (base: string, kind: ConeKind, description: string, fx: number, fy: number): ConeSpec => {
-    const id = coneId(base, k);
-    return { id, kind, label: id, description: pre + description, fx, fy: y0 + fy, field: k };
-  };
+  const c = (id: string, kind: ConeKind, description: string, fx: number, fy: number): ConeSpec => ({
+    id,
+    kind,
+    label: id,
+    description,
+    fx,
+    fy,
+  });
   const cones: ConeSpec[] = [
-    c('A', 'corner', k === 1 ? 'Corner A (start)' : 'Corner A', 0, 0),
+    c('A', 'corner', 'Corner A (start)', 0, 0),
     c('B', 'corner', 'Corner B (far corner, same sideline)', L, 0),
     c('C', 'corner', 'Corner C (across from B)', L, W),
     c('D', 'corner', 'Corner D (across from A)', 0, W),

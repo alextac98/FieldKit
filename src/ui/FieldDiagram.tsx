@@ -1,7 +1,7 @@
 import Svg, { Circle, G, Line, Path, Polyline, Rect, Text as SvgText } from 'react-native-svg';
 
 import type { ConeView, Snapshot } from '../core/session';
-import { type FieldTemplate, fieldOffset } from '../core/templates';
+import type { FieldTemplate } from '../core/templates';
 import type { FieldSide, V2 } from '../core/types';
 import { useTheme } from './theme';
 
@@ -25,26 +25,21 @@ export function FieldDiagram({
   side,
   width,
   height,
-  fields = 1,
-  gap = 0,
 }: {
   snapshot: DiagramData | null;
   template: FieldTemplate;
   side: FieldSide;
   width: number;
   height: number;
-  fields?: number;
-  gap?: number;
 }) {
   const t = useTheme();
   const L = template.length;
   const W = template.width;
-  const TW = fields * W + (fields - 1) * gap;
-  const margin = 6;
-  const s = Math.min(width / (TW + 2 * margin), height / (L + 2 * margin));
-  const ox = (width - (TW + 2 * margin) * s) / 2;
+    const margin = 6;
+  const s = Math.min(width / (W + 2 * margin), height / (L + 2 * margin));
+  const ox = (width - (W + 2 * margin) * s) / 2;
   const oy = (height - (L + 2 * margin) * s) / 2;
-  const sx = (fy: number) => ox + (margin + (side === 'right' ? fy : TW - fy)) * s;
+  const sx = (fy: number) => ox + (margin + (side === 'right' ? fy : W - fy)) * s;
   const sy = (fx: number) => oy + (margin + L - fx) * s;
   const pt = (p: V2): V2 => [sx(p[1]), sy(p[0])];
   const clampPt = (p: V2): { p: V2; clamped: boolean } => {
@@ -59,7 +54,8 @@ export function FieldDiagram({
   // Where to draw "you" in field coordinates.
   let youField: V2 | null = snapshot?.you?.field ?? null;
   if (!youField && snapshot?.you && step) {
-    if (step.kind === 'anchor') youField = [0, 0];
+    // At corner A, unless a plan says the start corner is still a walk away.
+    if (step.kind === 'anchor') youField = g?.kind === 'anchor' && g.toStart && g.toStart.distance > 4 ? null : [0, 0];
     else if (g?.kind === 'direction') youField = [g.distance, 0];
   }
   const sigmaPx = Math.max(4, (snapshot?.you?.sigma ?? 0) * s);
@@ -73,18 +69,13 @@ export function FieldDiagram({
     if (step?.kind === 'revisit') targetField = target.estField ?? [target.spec.fx, target.spec.fy];
     else targetField = step?.target ?? [target.spec.fx, target.spec.fy];
   }
-  // With several fields, labels would crowd the gaps: label only the field you're on.
-  const activeField = target?.spec.field ?? null;
-  const labelled = (field: number) => fields === 1 || field === activeField;
-  const fieldIdx = Array.from({ length: fields }, (_, i) => i + 1);
 
   return (
-    <Svg width={width} height={height} accessibilityLabel={fields > 1 ? `Diagram of ${fields} fields` : 'Field diagram'}>
-      {fieldIdx.map((k) => {
-        const y0 = fieldOffset(template, k, gap);
-        const fieldX = Math.min(sx(y0), sx(y0 + W));
+    <Svg width={width} height={height} accessibilityLabel="Field diagram">
+      {(() => {
+        const fieldX = Math.min(sx(0), sx(W));
         return (
-          <G key={`f-${k}`}>
+          <G>
             <Rect x={fieldX} y={sy(L)} width={W * s} height={L * s} fill={t.grass} />
             {ez > 0 && (
               <>
@@ -98,18 +89,13 @@ export function FieldDiagram({
             {template.brick != null &&
               [ez + template.brick, L - ez - template.brick].map((bx) => (
                 <G key={bx}>
-                  <Line x1={sx(y0 + W / 2) - 4} x2={sx(y0 + W / 2) + 4} y1={sy(bx) - 4} y2={sy(bx) + 4} stroke={t.grassLine} strokeWidth={1.5} />
-                  <Line x1={sx(y0 + W / 2) - 4} x2={sx(y0 + W / 2) + 4} y1={sy(bx) + 4} y2={sy(bx) - 4} stroke={t.grassLine} strokeWidth={1.5} />
+                  <Line x1={sx(W / 2) - 4} x2={sx(W / 2) + 4} y1={sy(bx) - 4} y2={sy(bx) + 4} stroke={t.grassLine} strokeWidth={1.5} />
+                  <Line x1={sx(W / 2) - 4} x2={sx(W / 2) + 4} y1={sy(bx) + 4} y2={sy(bx) - 4} stroke={t.grassLine} strokeWidth={1.5} />
                 </G>
               ))}
-            {fields > 1 && (
-              <SvgText x={sx(y0 + W / 2)} y={sy(L) - 6} fontSize={12} fontWeight="700" fill={k === activeField ? t.accent : t.textMuted} textAnchor="middle">
-                {`Field ${k}`}
-              </SvgText>
-            )}
           </G>
         );
-      })}
+      })()}
 
       {/* Planned spots */}
       {snapshot?.cones.map((c) => {
@@ -176,13 +162,9 @@ export function FieldDiagram({
         })}
 
       {/* Labels */}
-      {snapshot?.cones.filter((c) => labelled(c.spec.field)).map((c) => {
+      {snapshot?.cones.map((c) => {
         const [x, y] = pt([c.spec.fx, c.spec.fy]);
-        const local = c.spec.fy - fieldOffset(template, c.spec.field, gap);
-        let left = side === 'right' ? local < W / 2 : local > W / 2;
-        // A sideline facing a neighboring field: put the label inside its own field.
-        const facesNeighbor = (local < W / 2 && c.spec.field > 1) || (local >= W / 2 && c.spec.field < fields);
-        if (facesNeighbor) left = !left;
+        const left = side === 'right' ? c.spec.fy < W / 2 : c.spec.fy > W / 2;
         const dx = c.spec.kind === 'brick' ? 12 : left ? -14 : 14;
         return (
           <SvgText

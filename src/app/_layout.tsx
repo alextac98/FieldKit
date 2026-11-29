@@ -17,7 +17,7 @@ export default function RootLayout() {
         }}>
         <Stack.Screen name="index" options={{ title: 'Cone Setter' }} />
         <Stack.Screen name="setup" options={{ title: 'New field' }} />
-        <Stack.Screen name="plan" options={{ title: 'Plan on map' }} />
+        <Stack.Screen name="plan" options={{ title: 'Place the field' }} />
         <Stack.Screen name="layout" options={{ title: 'Place cones', gestureEnabled: false }} />
         <Stack.Screen name="report" options={{ title: 'Field check', gestureEnabled: false }} />
         <Stack.Screen name="logger" options={{ title: 'Sensor test' }} />

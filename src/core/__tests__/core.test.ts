@@ -77,6 +77,10 @@ describe('units', () => {
     assert.equal(formatDistance(40 * YARD, 'imperial'), '40 yd');
     assert.equal(formatDistance(0.45, 'metric'), '45 cm');
     assert.equal(formatDistance(12.6 * FOOT, 'imperial'), '13 ft');
+    assert.equal(formatDistance(800, 'imperial'), '875 yd');
+    assert.equal(formatDistance(3000, 'imperial'), '1.9 mi');
+    assert.equal(formatDistance(217000, 'imperial'), '135 mi');
+    assert.equal(formatDistance(2500, 'metric'), '2.5 km');
   });
 });
 

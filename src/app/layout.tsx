@@ -5,7 +5,8 @@ import { Alert, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { describeHeading, describeOffset } from '../core/field';
-import { LocalFrame } from '../core/geo';
+import { bearingOf } from '../core/geo';
+import { compass, type LatLon } from '../core/plan';
 import type { Guidance, Snapshot } from '../core/session';
 import type { UnitSystem } from '../core/types';
 import { formatDistance } from '../core/units';
@@ -26,30 +27,43 @@ interface Copy {
   progress?: number;
 }
 
-function copyFor(snap: Snapshot, setup: Setup, units: UnitSystem): Copy {
-  const copy = baseCopy(snap, setup, units);
-  // With several fields, say which one this cone belongs to.
-  const field = snap.step ? snap.cones.find((c) => c.spec.id === snap.step!.coneId)?.spec.field : undefined;
-  if (setup.fields > 1 && field) copy.lines = [`Field ${field} of ${setup.fields}`, ...copy.lines];
-  return copy;
+/** Placing A far from the planned corner moves the whole field: check first. */
+function placeAFar(distance: string) {
+  Alert.alert(
+    'Place cone A here?',
+    `You’re about ${distance} from the planned corner. The whole field will move over by that much, keeping its direction.`,
+    [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Place A here', onPress: () => layoutController.place() },
+    ],
+  );
 }
 
-function baseCopy(snap: Snapshot, setup: Setup, units: UnitSystem): Copy {
+function copyFor(snap: Snapshot, setup: Setup, units: UnitSystem): Copy {
   const step = snap.step;
   const g = snap.guidance;
   const d = (m: number) => formatDistance(m, units);
   if (!step) return { title: 'All cones placed', lines: ['Checking the field…'] };
   if (step.kind === 'anchor') {
-    const planLine = (() => {
-      const p = setup.plan;
-      const you = snap.you?.latLon;
-      if (!p || !you) return null;
-      const f = new LocalFrame(you.lat, you.lon);
-      const e = f.toEN(p.cornerA.lat, p.cornerA.lon);
-      const dist = Math.hypot(e[0], e[1]);
-      return dist > 4 ? `Planned corner A is about ${d(dist)} away. Check the map.` : 'You are at the planned corner A.';
-    })();
-    const lines: string[] = planLine ? [planLine] : [];
+    const toStart = g?.kind === 'anchor' ? g.toStart : null;
+    // "At the corner" means within what GPS can tell apart.
+    const near = !toStart || toStart.distance <= Math.max(4, snap.gps.hAcc ?? 0);
+    if (g?.kind === 'anchor' && toStart && !near && g.waitingFor !== 'gps') {
+      return {
+        title: 'Walk to the nearest corner',
+        big: d(toStart.distance),
+        lines: [
+          mapsAvailable()
+            ? `Head ${compass(bearingOf(toStart.offsetEN))}, to the orange A on the map.`
+            : `Head ${compass(bearingOf(toStart.offsetEN))}.`,
+          'That corner becomes cone A. The field keeps the direction you planned.',
+        ],
+        primary: g.ready
+          ? { title: 'Place cone A here anyway', onPress: () => placeAFar(d(toStart.distance)), highlight: false }
+          : undefined,
+      };
+    }
+    const lines: string[] = toStart ? ['You’re at the planned corner.'] : [];
     if (!g || g.kind !== 'anchor') return { title: 'Starting GPS…', lines };
     if (g.waitingFor === 'gps')
       return { title: 'Waiting for GPS…', lines: [...lines, 'Stand in the open with a clear view of the sky.'] };
@@ -84,7 +98,7 @@ function baseCopy(snap: Snapshot, setup: Setup, units: UnitSystem): Copy {
         title: `Walk along the sideline to corner ${g.coneId}`,
         big: d(g.remaining),
         lines: [
-          setup.plan ? 'Follow the orange line on the map.' : 'Walk straight in the direction you want the sideline to go.',
+          'Walk straight in the direction you want the sideline to go.',
           'Stop when the app tells you to.',
         ],
         primary,
@@ -165,6 +179,8 @@ export default function LayoutScreen() {
   const insets = useSafeAreaInsets();
   const st = useStore(layoutStore);
   const [view, setView] = useState<'field' | 'map'>(st.setup?.plan && mapsAvailable() ? 'map' : 'field');
+  const [picking, setPicking] = useState(false);
+  const [pin, setPin] = useState<LatLon | null>(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
   const [voice, setVoice] = useState(st.setup?.voice ?? true);
   const snap = st.snapshot;
@@ -174,9 +190,10 @@ export default function LayoutScreen() {
     if (snap?.done && snap.pendingActions === 0) router.replace('/report');
   }, [snap?.done, snap?.pendingActions]);
 
-  // Switch to the field view once the field has a direction
-  // (adjusting state during render, per React's guidance, not in an effect).
-  const hasFrame = !!snap?.frame;
+  // Switch to the field view once the field has a direction (A placed with
+  // a plan, B placed without). Adjusting state during render, per React's
+  // guidance, not in an effect.
+  const hasFrame = !!snap?.viewFrame;
   const [hadFrame, setHadFrame] = useState(hasFrame);
   if (hasFrame !== hadFrame) {
     setHadFrame(hasFrame);
@@ -238,6 +255,8 @@ export default function LayoutScreen() {
   const copy = snap ? copyFor(snap, setup, units) : { title: 'Starting sensors…', lines: [] as string[] };
   const g = snap?.guidance ?? null;
   const showClose = !!g && g.kind !== 'anchor' && g.close && view === 'field';
+  const side = snap?.side ?? setup.side;
+  const canLandmark = !!setup.plan && snap?.step?.kind === 'anchor' && !!snap.you && mapsAvailable();
   const pending = (snap?.pendingActions ?? 0) > 0;
 
   return (
@@ -254,25 +273,47 @@ export default function LayoutScreen() {
 
       <View style={{ flex: 1 }} onLayout={(e) => setBox({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}>
         {view === 'map' ? (
-          <FieldMap snapshot={snap} template={setup.template} side={setup.side} plan={setup.plan} fields={setup.fields} gap={setup.gap} />
+          <FieldMap
+            snapshot={snap}
+            template={setup.template}
+            plan={snap?.start || snap?.frame ? null : setup.plan}
+            highlight={snap?.step?.coneId ?? null}
+            pin={snap?.landmark ? pin : null}
+            onPress={
+              picking
+                ? (p) => {
+                    layoutController.landmark(p);
+                    setPin(p);
+                    setPicking(false);
+                  }
+                : undefined
+            }
+          />
         ) : box.w > 0 ? (
           showClose ? (
             <View style={styles.center}>
-              <CloseUp guidance={g as Guidance} side={setup.side} units={units} size={Math.min(box.w - 24, box.h - 8)} />
+              <CloseUp guidance={g as Guidance} side={side} units={units} size={Math.min(box.w - 24, box.h - 8)} />
             </View>
           ) : (
             <FieldDiagram
               snapshot={snap}
               template={setup.template}
-              side={setup.side}
+              side={side}
               width={box.w}
               height={box.h}
-              fields={setup.fields}
-              gap={setup.gap}
             />
           )
         ) : null}
-        {mapsAvailable() && (
+        {picking && view === 'map' && (
+          <View style={[styles.banner, { backgroundColor: t.surface, borderColor: t.accent }]}>
+            <T size={14} weight="700">
+              Stand on something you can see in the photo, like a goalpost or a painted line corner. Then tap that spot
+              on the map.
+            </T>
+            <Button title="Cancel" kind="ghost" onPress={() => setPicking(false)} style={{ minHeight: 34 }} />
+          </View>
+        )}
+        {mapsAvailable() && !picking && (
           <View style={styles.toggle}>
             <Button
               title={view === 'map' ? 'Field' : 'Map'}
@@ -302,6 +343,34 @@ export default function LayoutScreen() {
             {l}
           </T>
         ))}
+        {canLandmark &&
+          (snap?.landmark ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <T muted size={13} style={{ flex: 1 }}>
+                Plan moved {formatDistance(Math.hypot(snap.landmark[0], snap.landmark[1]), units)} to match your
+                landmark.
+              </T>
+              <Button
+                title="Undo"
+                kind="ghost"
+                style={{ minHeight: 34, paddingHorizontal: 12 }}
+                onPress={() => {
+                  layoutController.landmark(null);
+                  setPin(null);
+                }}
+              />
+            </View>
+          ) : (
+            <Button
+              title="Line up on a landmark (optional)"
+              kind="ghost"
+              disabled={picking}
+              onPress={() => {
+                setView('map');
+                setPicking(true);
+              }}
+            />
+          ))}
         {copy.progress != null && (
           <View style={[styles.bar, { backgroundColor: t.surfaceAlt }]}>
             <View style={{ width: `${Math.round(copy.progress * 100)}%`, height: '100%', backgroundColor: t.good, borderRadius: 6 }} />
@@ -354,6 +423,7 @@ const styles = StyleSheet.create({
   warn: { marginHorizontal: 12, borderRadius: 8, padding: 8 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
   toggle: { position: 'absolute', right: 12, top: 8 },
+  banner: { position: 'absolute', left: 12, right: 12, top: 8, borderRadius: 12, borderWidth: 2, padding: 10, gap: 6 },
   panel: { marginHorizontal: 12, borderRadius: 18, borderWidth: 1, padding: 14, gap: 8 },
   bar: { height: 12, borderRadius: 6, overflow: 'hidden' },
 });

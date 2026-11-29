@@ -30,6 +30,8 @@ export class SimUser {
   private nudges = 0;
   private lastStep = -1;
   private walkingToFine = false;
+  private startGoal: V2 | null = null;
+  private atStart = false;
 
   constructor(
     private engine: SessionEngine,
@@ -71,6 +73,18 @@ export class SimUser {
     };
 
     if (g.kind === 'anchor') {
+      // With a plan: walk to the start corner once, then stand there. (GPS
+      // wobbles, so chasing the arrow forever would never let you stand still.)
+      if (g.toStart && !this.atStart) {
+        if (!this.startGoal) {
+          this.startGoal = [w.pos[0] + g.toStart.offsetEN[0], w.pos[1] + g.toStart.offsetEN[1]];
+          w.goal = { kind: 'point', p: this.startGoal };
+          return null;
+        }
+        const left = Math.hypot(this.startGoal[0] - w.pos[0], this.startGoal[1] - w.pos[1]);
+        if (left > 0.3 || w.walking) return null;
+        this.atStart = true;
+      }
       w.goal = { kind: 'stop' };
       return g.ready ? act('place') : null;
     }
@@ -135,7 +149,7 @@ export class SimUser {
     const a = this.truth.get('A');
     const b = this.truth.get('B');
     if (!a || !b) return out;
-    const f = makeFrame(a, b, this.engine.config.side);
+    const f = makeFrame(a, b, this.engine.fieldSide);
     if (!f) return out;
     for (const spec of this.engine.cones) {
       const p = this.truth.get(spec.id);

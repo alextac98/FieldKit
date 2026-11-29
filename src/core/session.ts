@@ -8,23 +8,27 @@ import {
   toField,
   vecToField,
 } from './field';
-import type { LocalFrame } from './geo';
+import { bearingOf, type LocalFrame, unitFromBearing } from './geo';
 import { DEFAULT_PARAMS, type FilterParams, LayoutFilter } from './kalman';
+import { type FieldPlan, nearestStartIndex, planStart, type PlanStart, startToLatLon } from './plan';
 import { buildSequence, type Step } from './sequence';
 import { DEFAULT_STATIONARY, type StationaryParams } from './stationary';
-import { buildCones, type ConeSet, type ConeSpec, coneId, type FieldTemplate } from './templates';
+import { buildCones, type ConeSet, type ConeSpec, type FieldTemplate } from './templates';
 import { Tracker } from './tracker';
 import type { FieldSide, LocationSample, MotionBatch, UnitSystem, V2 } from './types';
 
 export interface SessionConfig {
   template: FieldTemplate;
   coneSet: ConeSet;
+  /** Which side of A→B the field is on. With a plan, the plan decides instead. */
   side: FieldSide;
   units: UnitSystem;
-  /** Number of fields side by side (default 1). */
-  fields?: number;
-  /** Gap between neighboring fields, m (default 0). */
-  gap?: number;
+  /**
+   * Where the field was planned on the map. Corner A becomes the plan corner
+   * nearest to where you stand, the field keeps the plan's direction, and B
+   * gets a real target. Without a plan, B goes wherever you walk.
+   */
+  plan?: FieldPlan | null;
   params?: Partial<FilterParams>;
   stationary?: Partial<StationaryParams>;
   /** Seconds to stand still at corner A before it can be placed. */
@@ -50,7 +54,13 @@ export type Action =
       /** Where each cone should go, field coordinates (defaults to the template spot). */
       targets?: Record<string, V2>;
     }
-  | { type: 'finish'; t: number; step: number };
+  | { type: 'finish'; t: number; step: number }
+  /**
+   * Before corner A: "I'm standing on this landmark", tapped on the map.
+   * Shifts the plan by the difference between the map and GPS, which fixes
+   * satellite-photo offsets. Null lat/lon clears it.
+   */
+  | { type: 'landmark'; t: number; step: number; lat: number | null; lon: number | null };
 
 export interface Closure {
   coneId: string;
@@ -76,12 +86,6 @@ export interface ConeView {
   error: V2 | null;
   /** 1-sigma uncertainty of that error, m. */
   sigma: number | null;
-  /**
-   * 1-sigma uncertainty relative to the cone's own field (its A and B
-   * corners). Same as `sigma` on field 1; smaller on later fields, where
-   * `sigma` also includes the A–B direction error times the distance.
-   */
-  shapeSigma: number | null;
 }
 
 export type Guidance =
@@ -91,6 +95,8 @@ export type Guidance =
       ready: boolean;
       holdProgress: number;
       waitingFor: 'gps' | 'accuracy' | 'still' | null;
+      /** With a plan: how to get to the planned start corner. */
+      toStart: { offsetEN: V2; distance: number } | null;
     }
   | {
       kind: 'direction';
@@ -134,7 +140,21 @@ export interface Snapshot {
   } | null;
   trailField: V2[];
   trailEN: V2[];
+  /** The field frame from the placed A and B cones. */
   frame: FieldFrame | null;
+  /**
+   * Frame to draw with: `frame` once B is down; before that, with a plan,
+   * the planned direction from the placed A.
+   */
+  viewFrame: FieldFrame | null;
+  /** Which side of A→B the field is on (the plan can change it until A is placed). */
+  side: FieldSide;
+  /** With a plan: the labeled plan (nearest corner as A, shifted by any landmark). */
+  start: PlanStart | null;
+  /** Shift applied by a landmark, east/north m (null if none). */
+  landmark: V2 | null;
+  /** Once A and B are down: how the field compares with the plan. */
+  vsPlan: { offset: number; angle: number } | null;
   cones: ConeView[];
   guidance: Guidance | null;
   closures: Closure[];
@@ -146,7 +166,8 @@ export interface Snapshot {
 const CLOSE_RANGE = 3.0;
 
 export class SessionEngine {
-  readonly config: Required<Omit<SessionConfig, 'params' | 'stationary'>> & {
+  readonly config: Required<Omit<SessionConfig, 'params' | 'stationary' | 'plan'>> & {
+    plan: FieldPlan | null;
     params: FilterParams;
     stationary: StationaryParams;
   };
@@ -158,6 +179,11 @@ export class SessionEngine {
   private placedAt = new Map<string, number>();
   private skipped = new Set<string>();
   private closures: Closure[] = [];
+  private side: FieldSide;
+  /** Landmark correction to the plan, east/north m. */
+  private shift: V2 | null = null;
+  /** The plan's labeling, fixed when A is placed. */
+  private locked: { start: PlanStart; aEN: V2; u: V2 } | null = null;
   /** Every action that was applied, in order (for logs and tests). */
   readonly applied: Action[] = [];
 
@@ -167,14 +193,14 @@ export class SessionEngine {
       coneSet: config.coneSet,
       side: config.side,
       units: config.units,
-      fields: config.fields ?? 1,
-      gap: config.gap ?? 0,
+      plan: config.plan ?? null,
       anchorHoldSec: config.anchorHoldSec ?? 8,
       lagSec: config.lagSec ?? 1.2,
       params: { ...DEFAULT_PARAMS, ...config.params },
       stationary: { ...DEFAULT_STATIONARY, ...config.stationary },
     };
-    this.cones = buildCones(config.template, config.coneSet, { fields: this.config.fields, gap: this.config.gap });
+    this.side = config.side;
+    this.cones = buildCones(config.template, config.coneSet);
     this.steps = buildSequence(this.cones);
     this.tracker = new Tracker({
       params: this.config.params,
@@ -210,6 +236,13 @@ export class SessionEngine {
       case 'place': {
         if (!step || !this.filter.initialized) return;
         if (step.kind === 'revisit') return;
+        if (step.kind === 'anchor' && this.config.plan) {
+          const s = this.startFor(this.filter.position());
+          if (s) {
+            this.locked = s;
+            this.side = s.start.side;
+          }
+        }
         this.filter.addClone(step.coneId);
         this.placedAt.set(step.coneId, a.t);
         this.skipped.delete(step.coneId);
@@ -265,6 +298,18 @@ export class SessionEngine {
       case 'finish':
         this.stepIdx = this.steps.length;
         break;
+      case 'landmark': {
+        const local = this.tracker.local;
+        if (!step || step.kind !== 'anchor' || !this.config.plan || !this.filter.initialized || !local) return;
+        if (a.lat == null || a.lon == null) {
+          this.shift = null;
+        } else {
+          const p = this.filter.position();
+          const m = local.toEN(a.lat, a.lon);
+          this.shift = [p[0] - m[0], p[1] - m[1]];
+        }
+        break;
+      }
     }
     this.applied.push(a);
   }
@@ -278,6 +323,11 @@ export class SessionEngine {
   }
 
   // ---- queries -----------------------------------------------------------
+
+  /** Which side of A→B the field is on (decided by the plan once A is placed). */
+  get fieldSide(): FieldSide {
+    return this.side;
+  }
 
   get imuAvailable(): boolean {
     return this.tracker.imuAvailable;
@@ -303,7 +353,37 @@ export class SessionEngine {
     const a = this.filter.clone('A');
     const b = this.filter.clone('B');
     if (!a || !b) return null;
-    return makeFrame(a, b, this.config.side);
+    return makeFrame(a, b, this.side);
+  }
+
+  /** Before B: the planned direction from the placed A. */
+  private planFrame(): FieldFrame | null {
+    const a = this.filter.clone('A');
+    if (!a || !this.locked) return null;
+    const L = this.config.template.length;
+    const u = this.locked.u;
+    return makeFrame(a, [a[0] + L * u[0], a[1] + L * u[1]], this.side);
+  }
+
+  /**
+   * The plan labeled from the corner nearest `pos` (east/north), with any
+   * landmark shift. Null without a plan or before the first GPS fix.
+   */
+  private startFor(pos: V2): { start: PlanStart; aEN: V2; u: V2 } | null {
+    const plan = this.config.plan;
+    const local = this.tracker.local;
+    if (!plan || !local) return null;
+    const sh = this.shift ?? [0, 0];
+    const c = local.toEN(plan.center.lat, plan.center.lon);
+    const rel: V2 = [pos[0] - c[0] - sh[0], pos[1] - c[1] - sh[1]];
+    const raw = planStart(plan, this.config.template, nearestStartIndex(plan, this.config.template, rel));
+    const a0 = local.toEN(raw.cornerA.lat, raw.cornerA.lon);
+    const aEN: V2 = [a0[0] + sh[0], a0[1] + sh[1]];
+    return {
+      start: { ...raw, cornerA: local.toLatLon(aEN[0], aEN[1]) },
+      aEN,
+      u: unitFromBearing(raw.bearing),
+    };
   }
 
   private tolerance(sigma: number): number {
@@ -315,8 +395,10 @@ export class SessionEngine {
     const tr = this.tracker;
     const init = f.initialized;
     const frame = this.frame();
+    const view = frame ?? this.planFrame();
     const step = this.currentStep;
     const POS = LayoutFilter.POS_INDEX;
+    const local = this.tracker.local;
 
     let you: Snapshot['you'] = null;
     if (init) {
@@ -328,28 +410,32 @@ export class SessionEngine {
         : Math.sqrt(Math.max(f.P[0][0], f.P[1][1]));
       you = {
         en,
-        field: frame ? toField(frame, en) : null,
+        field: view ? toField(view, en) : null,
         latLon: tr.local ? tr.local.toLatLon(en[0], en[1]) : null,
         sigma,
         speed: Math.hypot(v[0], v[1]),
       };
     }
 
+    // Before A is down, the plan labeled from the corner nearest to you.
+    const start = this.locked ?? (you ? this.startFor(you.en) : null);
+
     const cones: ConeView[] = this.cones.map((spec) => {
       const placed = f.hasClone(spec.id);
       const estEN = placed ? f.clone(spec.id) : null;
-      const targetEN = frame ? fromField(frame, spec.fx, spec.fy) : null;
-      const estField = frame && estEN ? toField(frame, estEN) : null;
+      let targetEN = view ? fromField(view, spec.fx, spec.fy) : null;
+      if (!targetEN && start && local) {
+        const ll = startToLatLon(start.start, spec.fx, spec.fy);
+        targetEN = local.toEN(ll.lat, ll.lon);
+      }
+      const estField = view && estEN ? toField(view, estEN) : null;
       let error: V2 | null = null;
       let sigma: number | null = null;
-      let shapeSigma: number | null = null;
       if (frame && estField) {
         error = [estField[0] - spec.fx, estField[1] - spec.fy];
         if (spec.id === 'A') sigma = 0;
         else sigma = sigmaOf(offsetCov(f, frame, spec.fx, spec.fy, f.cloneIndex(spec.id)));
-        shapeSigma = spec.field === 1 ? sigma : this.fieldShapeSigma(spec) ?? sigma;
       }
-      const local = this.tracker.local;
       const ll = (v: V2 | null) => (v && local ? local.toLatLon(v[0], v[1]) : null);
       return {
         spec,
@@ -361,7 +447,6 @@ export class SessionEngine {
         targetLatLon: ll(targetEN),
         error,
         sigma,
-        shapeSigma,
       };
     });
 
@@ -369,7 +454,25 @@ export class SessionEngine {
     if (step && you) {
       const a = f.clone('A');
       if (step.kind === 'anchor') {
-        guidance = this.anchorGuidance(step.coneId);
+        guidance = this.anchorGuidance(step.coneId, start && you ? start.aEN : null, you.en);
+      } else if (step.kind === 'direction' && a && view) {
+        // Planned direction: B has a real target.
+        const target = fromField(view, this.config.template.length, 0);
+        const off: V2 = [target[0] - you.en[0], target[1] - you.en[1]];
+        const dist = Math.hypot(off[0], off[1]);
+        const cov = relativeCov(f, POS, 'A');
+        const sigma = cov ? sigmaOf(cov) : you.sigma;
+        guidance = {
+          kind: 'place',
+          coneId: step.coneId,
+          offsetEN: off,
+          offsetField: vecToField(view, off),
+          distance: dist,
+          sigma,
+          tolerance: this.tolerance(sigma),
+          good: dist < this.tolerance(sigma),
+          close: dist < CLOSE_RANGE,
+        };
       } else if (step.kind === 'direction' && a) {
         const d: V2 = [you.en[0] - a[0], you.en[1] - a[1]];
         const r = Math.hypot(d[0], d[1]);
@@ -436,7 +539,16 @@ export class SessionEngine {
         }
       }
     } else if (step && step.kind === 'anchor') {
-      guidance = this.anchorGuidance(step.coneId);
+      guidance = this.anchorGuidance(step.coneId, null, null);
+    }
+
+    let vsPlan: Snapshot['vsPlan'] = null;
+    if (frame && this.locked) {
+      const aEst = frame.origin;
+      const da = Math.hypot(aEst[0] - this.locked.aEN[0], aEst[1] - this.locked.aEN[1]);
+      let angle = bearingOf(frame.u) - bearingOf(this.locked.u);
+      angle = ((angle + 540) % 360) - 180;
+      vsPlan = { offset: da, angle };
     }
 
     return {
@@ -454,9 +566,14 @@ export class SessionEngine {
       done: this.stepIdx >= this.steps.length,
       pendingActions: tr.pendingCallbacks,
       you,
-      trailField: frame ? tr.trail.map((p) => toField(frame, p)) : [],
+      trailField: view ? tr.trail.map((p) => toField(view, p)) : [],
       trailEN: [...tr.trail],
       frame,
+      viewFrame: view,
+      side: start?.start.side ?? this.side,
+      start: start?.start ?? null,
+      landmark: this.shift ? [...this.shift] : null,
+      vsPlan,
       cones,
       guidance,
       closures: [...this.closures],
@@ -466,23 +583,7 @@ export class SessionEngine {
     };
   }
 
-  /** Uncertainty of a later field's cone relative to that field's own A–B line. */
-  private fieldShapeSigma(spec: ConeSpec): number | null {
-    const f = this.filter;
-    const aId = coneId('A', spec.field);
-    const bId = coneId('B', spec.field);
-    if (spec.id === aId) return 0;
-    const a = f.clone(aId);
-    const b = f.clone(bId);
-    const aSpec = this.cones.find((c) => c.id === aId);
-    if (!a || !b || !aSpec) return null;
-    const fk = makeFrame(a, b, this.config.side);
-    if (!fk) return null;
-    const cov = offsetCov(f, fk, spec.fx - aSpec.fx, spec.fy - aSpec.fy, f.cloneIndex(spec.id), { a: aId, b: bId });
-    return sigmaOf(cov);
-  }
-
-  private anchorGuidance(coneId: string): Guidance {
+  private anchorGuidance(coneId: string, startEN: V2 | null, youEN: V2 | null): Guidance {
     const hold = this.config.anchorHoldSec;
     let waitingFor: 'gps' | 'accuracy' | 'still' | null = null;
     const tr = this.tracker;
@@ -496,6 +597,13 @@ export class SessionEngine {
       ready: waitingFor === null,
       holdProgress: tr.imuAvailable ? Math.min(1, tr.stillFor / hold) : 1,
       waitingFor,
+      toStart:
+        startEN && youEN
+          ? (() => {
+              const off: V2 = [startEN[0] - youEN[0], startEN[1] - youEN[1]];
+              return { offsetEN: off, distance: Math.hypot(off[0], off[1]) };
+            })()
+          : null,
     };
   }
 }

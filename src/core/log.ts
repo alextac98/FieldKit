@@ -1,4 +1,5 @@
 import type { FilterParams } from './kalman';
+import type { FieldPlan } from './plan';
 import type { Action } from './session';
 import type { ConeSet, FieldTemplate } from './templates';
 import type { FieldSide, GnssStatus, LocationSample, MotionBatch, UnitSystem } from './types';
@@ -19,8 +20,7 @@ export type LogEvent =
       coneSet: ConeSet;
       side: FieldSide;
       units: UnitSystem;
-      fields?: number;
-      gap?: number;
+      plan?: FieldPlan | null;
       params?: Partial<FilterParams>;
       anchorHoldSec?: number;
       lagSec?: number;

@@ -1,16 +1,17 @@
 import Constants from 'expo-constants';
 import { useEffect, useRef } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
-import MapView, { Circle, Polygon, Polyline } from 'react-native-maps';
+import MapView, { Circle, Marker, Polygon } from 'react-native-maps';
 
-import { LocalFrame, unitFromBearing } from '../core/geo';
+import { type FieldPlan, type LatLon, planCorners } from '../core/plan';
 import type { ConeView, Snapshot } from '../core/session';
-import { coneId, type FieldTemplate, fieldOffset } from '../core/templates';
-import type { FieldPlan } from '../state/setup';
+import type { FieldTemplate } from '../core/templates';
 import { T } from './kit';
 import { useTheme } from './theme';
 
-type LatLng = { latitude: number; longitude: number };
+export type LatLng = { latitude: number; longitude: number };
+
+export const toLatLng = (p: LatLon): LatLng => ({ latitude: p.lat, longitude: p.lon });
 
 /** Satellite maps need a Google Maps key on Android; iOS uses Apple Maps. */
 export function mapsAvailable(): boolean {
@@ -19,56 +20,39 @@ export function mapsAvailable(): boolean {
   return false;
 }
 
-/** Field outline corners (A, B, C, D) of field `k` from a plan. */
-export function planCorners(
-  plan: FieldPlan,
-  template: FieldTemplate,
-  side: 'left' | 'right',
-  k = 1,
-  gap = 0,
-): LatLng[] {
-  const f = new LocalFrame(plan.cornerA.lat, plan.cornerA.lon);
-  const u = unitFromBearing(plan.bearing);
-  const n: [number, number] = side === 'left' ? [-u[1], u[0]] : [u[1], -u[0]];
-  const y0 = fieldOffset(template, k, gap);
-  const pts: [number, number][] = [
-    [0, y0],
-    [template.length, y0],
-    [template.length, y0 + template.width],
-    [0, y0 + template.width],
-  ];
-  return pts.map(([x, y]) => {
-    const ll = f.toLatLon(x * u[0] + y * n[0], x * u[1] + y * n[1]);
-    return { latitude: ll.lat, longitude: ll.lon };
-  });
-}
+/** Map type with satellite imagery on both platforms. */
+export const SATELLITE = Platform.OS === 'ios' ? 'hybrid' : 'satellite';
 
-/**
- * Satellite map of the session: your position, placed cones, and the field
- * outline. Satellite imagery is often offset by a few meters, so this is for
- * orientation — guidance uses the field diagram, not the map.
- */
 /** What the map draws: a live snapshot, or a saved field. */
 export interface MapData {
   cones: Pick<ConeView, 'spec' | 'latLon' | 'targetLatLon'>[];
   you?: Snapshot['you'];
-  frame?: Snapshot['frame'];
+  start?: Snapshot['start'];
 }
 
+/**
+ * Satellite map of a field: the outline (planned, or from placed corners),
+ * placed cones, and you. Satellite photos and GPS can each be off by a few
+ * meters, so this is for finding your way; close-in guidance uses the
+ * field diagram.
+ */
 export function FieldMap({
   snapshot,
   template,
-  side,
   plan,
-  fields = 1,
-  gap = 0,
+  onPress,
+  pin,
+  highlight,
 }: {
   snapshot: MapData | null;
   template: FieldTemplate;
-  side: 'left' | 'right';
   plan: FieldPlan | null;
-  fields?: number;
-  gap?: number;
+  /** Taps on the map (e.g. picking a landmark). */
+  onPress?: (p: LatLon) => void;
+  /** A marked spot (e.g. the chosen landmark). */
+  pin?: LatLon | null;
+  /** Cone id to highlight (the one to walk to). */
+  highlight?: string | null;
 }) {
   const t = useTheme();
   const ref = useRef<MapView>(null);
@@ -77,7 +61,7 @@ export function FieldMap({
 
   useEffect(() => {
     if (centered.current || !ref.current) return;
-    const center = plan ? plan.cornerA : (you ?? snapshot?.cones.find((c) => c.latLon)?.latLon);
+    const center = plan?.center ?? you ?? snapshot?.cones.find((c) => c.latLon)?.latLon;
     if (!center) return;
     centered.current = true;
     ref.current.animateToRegion(
@@ -97,56 +81,69 @@ export function FieldMap({
     );
   }
 
-  const outlines: LatLng[][] = [];
-  for (let k = 1; k <= fields; k++) {
-    const corners = ['A', 'B', 'C', 'D'].map(
-      (b) => snapshot?.cones.find((c) => c.spec.id === coneId(b, k))?.targetLatLon,
-    );
-    if (corners.every((c) => c)) outlines.push(corners.map((c) => ({ latitude: c!.lat, longitude: c!.lon })));
-    else if (plan) outlines.push(planCorners(plan, template, side, k, gap));
-  }
+  const corners = ['A', 'B', 'C', 'D'].map((id) => snapshot?.cones.find((c) => c.spec.id === id)?.targetLatLon);
+  const outline: LatLng[] | null = corners.every((c) => c)
+    ? corners.map((c) => toLatLng(c!))
+    : plan
+      ? planCorners(plan, template).map(toLatLng)
+      : null;
+  const target = highlight ? snapshot?.cones.find((c) => c.spec.id === highlight && c.targetLatLon) : undefined;
 
   return (
     <MapView
       ref={ref}
       style={StyleSheet.absoluteFill}
-      mapType={Platform.OS === 'ios' ? 'hybrid' : 'satellite'}
+      mapType={SATELLITE}
       showsUserLocation={false}
       toolbarEnabled={false}
       rotateEnabled
-      pitchEnabled={false}>
-      {outlines.map((o, i) => (
-        <Polygon key={i} coordinates={o} strokeColor="#ffffff" strokeWidth={2} fillColor="rgba(46,139,71,0.25)" />
-      ))}
-      {plan && !snapshot?.frame && (
-        <Polyline
-          coordinates={planCorners(plan, template, side).slice(0, 2)}
-          strokeColor={t.accent}
-          strokeWidth={4}
-          lineDashPattern={[8, 6]}
-        />
+      pitchEnabled={false}
+      onPress={onPress ? (e) => onPress({ lat: e.nativeEvent.coordinate.latitude, lon: e.nativeEvent.coordinate.longitude }) : undefined}>
+      {outline && <Polygon coordinates={outline} strokeColor="#ffffff" strokeWidth={2} fillColor="rgba(46,139,71,0.25)" />}
+      {snapshot?.cones
+        .filter((c) => c.targetLatLon && !c.latLon)
+        .map((c) => (
+          <Circle
+            key={`t-${c.spec.id}`}
+            center={toLatLng(c.targetLatLon!)}
+            radius={0.8}
+            strokeColor="rgba(255,255,255,0.9)"
+            strokeWidth={1.5}
+          />
+        ))}
+      {target?.targetLatLon && (
+        <Marker coordinate={toLatLng(target.targetLatLon)} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges={false}>
+          <View style={[styles.target, { borderColor: t.accent }]}>
+            <T weight="800" size={13} style={{ color: '#fff' }}>
+              {target.spec.label}
+            </T>
+          </View>
+        </Marker>
       )}
       {snapshot?.cones
         .filter((c) => c.latLon)
         .map((c) => (
           <Circle
             key={c.spec.id}
-            center={{ latitude: c.latLon!.lat, longitude: c.latLon!.lon }}
+            center={toLatLng(c.latLon!)}
             radius={0.8}
             fillColor={t.accent}
             strokeColor="#000"
             strokeWidth={1}
           />
         ))}
+      {pin && (
+        <Marker coordinate={toLatLng(pin)} pinColor="gold" tracksViewChanges={false} title="Landmark" />
+      )}
       {you && (
         <>
           <Circle
-            center={{ latitude: you.lat, longitude: you.lon }}
+            center={toLatLng(you)}
             radius={Math.max(0.5, snapshot?.you?.sigma ?? 1)}
             fillColor="rgba(29,95,216,0.25)"
             strokeColor="rgba(29,95,216,0.6)"
           />
-          <Circle center={{ latitude: you.lat, longitude: you.lon }} radius={0.6} fillColor={t.you} strokeColor="#fff" strokeWidth={2} />
+          <Circle center={toLatLng(you)} radius={0.6} fillColor={t.you} strokeColor="#fff" strokeWidth={2} />
         </>
       )}
     </MapView>
@@ -155,4 +152,13 @@ export function FieldMap({
 
 const styles = StyleSheet.create({
   missing: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
+  target: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderWidth: 3,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

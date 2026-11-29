@@ -2,15 +2,14 @@ import * as Haptics from 'expo-haptics';
 import * as Speech from 'expo-speech';
 import { AccessibilityInfo } from 'react-native';
 
-import { unitFromBearing } from '../core/geo';
+import { planCornersEN, shiftPlan } from '../core/plan';
 import { type Adjustment, adjustPlan, buildReport, type LayoutReport } from '../core/report';
-import type { Step } from '../core/sequence';
 import { type Action, SessionEngine, type Snapshot } from '../core/session';
 import { SimUser } from '../core/sim/user';
 import type { GnssStatus } from '../core/types';
 import { DemoSource, DeviceSource, ensurePreciseLocation, type SensorSource } from '../sensors/source';
 import { defaultFieldName, toSavedField } from '../core/saved';
-import { savedStore, upsertSaved } from './saved';
+import { newId, savedStore, upsertSaved } from './saved';
 import type { Setup } from './setup';
 import { Store } from './store';
 
@@ -43,23 +42,14 @@ const IDLE: LayoutState = {
 
 export const layoutStore = new Store<LayoutState>(IDLE);
 
-function stepPhrase(s: Snapshot, steps: readonly Step[]): string | null {
+function stepPhrase(s: Snapshot): string | null {
   const step = s.step;
   if (!step) return 'All cones are down.';
-  const fieldOf = (id: string) => s.cones.find((c) => c.spec.id === id)?.spec.field ?? 1;
-  // Announce a new field on its first placement step.
-  const field = fieldOf(step.coneId);
-  const first = steps.findIndex((x) => x.kind === 'place' && fieldOf(x.coneId) === field);
-  const phrase = stepPhraseOnly(step);
-  return field > 1 && first === s.stepIndex ? `Starting field ${field}. ${phrase}` : phrase;
-}
-
-function stepPhraseOnly(step: NonNullable<Snapshot['step']>): string {
   switch (step.kind) {
     case 'anchor':
-      return 'Stand where corner A goes and hold still.';
+      return s.start ? 'Walk to the nearest corner of the field and hold still there.' : 'Stand where corner A goes and hold still.';
     case 'direction':
-      return 'Walk along the sideline toward corner B.';
+      return s.start ? 'Walk to corner B, along the planned sideline.' : 'Walk along the sideline toward corner B.';
     case 'place':
       return step.adjust ? `Walk to cone ${step.coneId} and move it.` : `Walk to cone ${step.coneId}.`;
     case 'revisit':
@@ -102,7 +92,11 @@ class LayoutController {
       setup,
       demo: setup.demo,
       demoSpeed: layoutStore.get().demoSpeed,
-      sessionId: `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`,
+      // Setting up a saved plan turns that plan into the finished field.
+      sessionId:
+        setup.sourceId && savedStore.get().fields.find((f) => f.id === setup.sourceId)?.status === 'planned'
+          ? setup.sourceId
+          : newId(),
     });
     this.voice = setup.voice;
     try {
@@ -115,18 +109,16 @@ class LayoutController {
         coneSet: setup.coneSet,
         side: setup.side,
         units: setup.units,
-        fields: setup.fields,
-        gap: setup.gap,
+        plan: setup.plan,
       });
       const source: SensorSource = setup.demo
-        ? new DemoSource(layoutStore.get().demoSpeed, setup.plan ? { origin: setup.plan.cornerA } : {})
+        ? new DemoSource(layoutStore.get().demoSpeed, setup.plan ? { origin: demoOrigin(setup) } : {})
         : new DeviceSource('layout');
       this.engine = engine;
       this.source = source;
       if (source instanceof DemoSource) {
         this.simUser = new SimUser(engine, source.world, {
           autoActions: setup.demoAuto,
-          headingDeg: setup.plan?.bearing ?? 35,
         });
       }
       await source.start({
@@ -141,8 +133,7 @@ class LayoutController {
         coneSet: setup.coneSet,
         side: setup.side,
         units: setup.units,
-        fields: engine.config.fields,
-        gap: engine.config.gap,
+        plan: setup.plan,
         anchorHoldSec: engine.config.anchorHoldSec,
         lagSec: engine.config.lagSec,
         demo: setup.demo,
@@ -181,7 +172,22 @@ class LayoutController {
     if (!on) Speech.stop();
   }
 
-  private act(type: Exclude<Action['type'], 'adjust'>): void {
+  /**
+   * "I'm standing on this landmark" (tapped on the map), or null to clear.
+   * Corrects the plan for satellite-photo and GPS offsets before corner A.
+   */
+  landmark(at: { lat: number; lon: number } | null): void {
+    const e = this.engine;
+    const src = this.source;
+    if (!e || !src) return;
+    const a: Action = { type: 'landmark', t: src.now(), step: e.stepIndex, lat: at?.lat ?? null, lon: at?.lon ?? null };
+    e.act(a);
+    src.logEvent({ type: 'action', action: a });
+    this.publish();
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+  }
+
+  private act(type: Exclude<Action['type'], 'adjust' | 'landmark'>): void {
     const e = this.engine;
     const src = this.source;
     if (!e || !src) return;
@@ -241,12 +247,11 @@ class LayoutController {
     if (!s.snapshot || !s.setup || !s.sessionId) return false;
     const existing = savedStore.get().fields.find((f) => f.id === s.sessionId);
     const now = new Date();
-    const name =
-      existing?.name ?? `${s.setup.demo ? 'Demo · ' : ''}${defaultFieldName(s.setup.template, s.setup.fields, now)}`;
+    const name = existing?.name ?? `${s.setup.demo ? 'Demo · ' : ''}${defaultFieldName(s.setup.template, now)}`;
     const field = toSavedField(s.snapshot, buildReport(s.snapshot, s.setup.units), s.setup, {
       id: s.sessionId,
       name,
-      savedAt: existing ? new Date(existing.savedAt) : now,
+      savedAt: existing?.status === 'done' ? new Date(existing.savedAt) : now,
     });
     if (!field) return false;
     await upsertSaved(field);
@@ -293,7 +298,7 @@ class LayoutController {
       this.lastStep = s.stepIndex;
       this.lastGood = false;
       this.lastReady = false;
-      const phrase = stepPhrase(s, this.engine?.allSteps ?? []);
+      const phrase = stepPhrase(s);
       if (phrase && !first) this.say(phrase);
       if (s.done) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       return;
@@ -320,7 +325,11 @@ class LayoutController {
 
 export const layoutController = new LayoutController();
 
-/** Heading (deg) from the plan, used to draw the suggested sideline. */
-export function planDirection(setup: Setup | null): [number, number] | null {
-  return setup?.plan ? unitFromBearing(setup.plan.bearing) : null;
+/** Demo walker's start: about 20 m outside one corner of the plan, like arriving at the park. */
+function demoOrigin(setup: Setup): { lat: number; lon: number } {
+  const plan = setup.plan!;
+  const c = planCornersEN(plan, setup.template)[0];
+  const r = Math.hypot(c[0], c[1]);
+  const k = (r + 20) / r;
+  return shiftPlan(plan, [c[0] * k, c[1] * k]).center;
 }

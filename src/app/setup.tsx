@@ -2,7 +2,7 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, TextInput, View } from 'react-native';
 
-import { CONE_SETS, customTemplate, type FieldTemplate, MAX_FIELDS, TEMPLATES, YARD } from '../core/templates';
+import { CONE_SETS, customTemplate, type FieldTemplate, TEMPLATES } from '../core/templates';
 import type { UnitSystem } from '../core/types';
 import { formatDimension, fromDisplayUnits, toDisplayUnits, unitLabel } from '../core/units';
 import { layoutController } from '../state/layout';
@@ -33,10 +33,12 @@ export default function SetupScreen() {
   const t = useTheme();
   const setup = useStore(setupStore);
   const [custom, setCustom] = useState({ length: '80', width: '30', endZone: '15' });
+  const maps = mapsAvailable();
+  const [noMap, setNoMap] = useState(!maps);
   const isCustom = setup.template.id === 'custom';
 
   const pickTemplate = (tpl: FieldTemplate) => {
-    setupStore.set((s) => ({ ...s, template: tpl, units: tpl.units, plan: null }));
+    setupStore.set((s) => ({ ...s, template: tpl, units: tpl.units }));
   };
 
   const applyCustom = (next: typeof custom, units: UnitSystem = setup.units) => {
@@ -45,11 +47,13 @@ export default function SetupScreen() {
     const W = fromDisplayUnits(Number(next.width), units);
     const Z = fromDisplayUnits(Number(next.endZone), units);
     if (L > 10 && W > 5 && Z >= 0 && Z < L / 2) {
-      setupStore.set((s) => ({ ...s, template: customTemplate(L, W, Z, units), plan: null }));
+      setupStore.set((s) => ({ ...s, template: customTemplate(L, W, Z, units) }));
     }
   };
 
+  // Without the map: the field starts where you stand and goes where you walk.
   const start = () => {
+    setupStore.set((s) => ({ ...s, plan: null, sourceId: null }));
     layoutController.start(setupStore.get());
     router.push('/layout');
   };
@@ -137,51 +141,6 @@ export default function SetupScreen() {
         </T>
       )}
 
-      <T size={18} weight="700">
-        How many fields?
-      </T>
-      <Segmented
-        options={Array.from({ length: MAX_FIELDS }, (_, i) => ({
-          id: String(i + 1),
-          label: String(i + 1),
-          detail: i === 0 ? 'field' : 'side by side',
-        }))}
-        value={String(setup.fields)}
-        onChange={(v) => setupStore.set((s) => ({ ...s, fields: Number(v), plan: null }))}
-      />
-      {setup.fields > 1 && (
-        <>
-          <T muted size={14}>
-            Space between neighboring sidelines
-          </T>
-          <Segmented
-            options={GAPS.map((g) => ({ id: String(g), label: `${g} ${unitLabel(setup.units)}` }))}
-            value={String(Math.round(setup.gap / (setup.units === 'metric' ? 1 : YARD)))}
-            onChange={(v) => setupStore.set((s) => ({ ...s, gap: Number(v) * (s.units === 'metric' ? 1 : YARD), plan: null }))}
-          />
-          <T muted size={13}>
-            Field 2 goes beside field 1 on the side away from the A–B sideline, then field 3, and so on. Cones on
-            later fields get the field number in front: 2A, 2B…
-          </T>
-        </>
-      )}
-
-      <T size={18} weight="700">
-        Which way does the field go?
-      </T>
-      <T muted size={14}>
-        Stand at your first corner (A) facing down the sideline toward the far corner (B). Is the field on your left
-        or your right?
-      </T>
-      <Segmented
-        options={[
-          { id: 'left', label: '◀ Left', detail: 'Field to my left' },
-          { id: 'right', label: 'Right ▶', detail: 'Field to my right' },
-        ]}
-        value={setup.side}
-        onChange={(side) => setupStore.set((s) => ({ ...s, side, plan: null }))}
-      />
-
       <Card style={{ gap: 12 }}>
         <View style={styles.row}>
           <T>Units</T>
@@ -193,11 +152,7 @@ export default function SetupScreen() {
             ]}
             value={setup.units}
             onChange={(units) => {
-              setupStore.set((s) => {
-                // Keep the same gap choice number (e.g. 5 yd ↔ 5 m).
-                const n = Math.round(s.gap / (s.units === 'metric' ? 1 : YARD));
-                return { ...s, units, gap: n * (units === 'metric' ? 1 : YARD) };
-              });
+              setupStore.set((s) => ({ ...s, units }));
               if (isCustom) {
                 const conv = (v: string) => String(Math.round(toDisplayUnits(fromDisplayUnits(Number(v), setup.units), units)));
                 setCustom({ length: conv(custom.length), width: conv(custom.width), endZone: conv(custom.endZone) });
@@ -227,23 +182,56 @@ export default function SetupScreen() {
         {setup.template.name}: {formatDimension(setup.template.length, setup.units)} ×{' '}
         {formatDimension(setup.template.width, setup.units)}
         {setup.template.endZone > 0 ? `, end zones ${formatDimension(setup.template.endZone, setup.units)}` : ''}
-        {setup.fields > 1 ? ` · ${setup.fields} fields, ${formatDimension(setup.gap, setup.units)} apart` : ''}
       </T>
 
-      {mapsAvailable() && (
+      {maps && (
         <Button
-          title={setup.plan ? 'Edit map plan ✓' : 'Plan on map (optional)'}
-          kind="ghost"
+          title={setup.plan ? 'Next: check it on the map' : 'Next: place it on the map'}
+          big
           onPress={() => router.push('/plan')}
         />
       )}
-      <Button title={setup.demo ? 'Start demo' : 'Start'} big onPress={start} />
+      {!maps && setup.plan && (
+        <Button
+          title="Set up the saved field"
+          big
+          onPress={() => {
+            layoutController.start(setupStore.get());
+            router.push('/layout');
+          }}
+        />
+      )}
+      {maps && !noMap && (
+        <Button title="Skip the map and start where I’m standing" kind="ghost" onPress={() => setNoMap(true)} />
+      )}
+      {noMap && (
+        <Card style={{ gap: 10 }}>
+          <T size={17} weight="700">
+            Start where you’re standing
+          </T>
+          {!maps && (
+            <T muted size={13}>
+              Placing the field on a map needs a Google Maps API key on Android (see README).
+            </T>
+          )}
+          <T muted size={14}>
+            Stand at your first corner (A) facing down the sideline toward the far corner (B). Is the field on your
+            left or your right?
+          </T>
+          <Segmented
+            options={[
+              { id: 'left', label: '◀ Left', detail: 'Field to my left' },
+              { id: 'right', label: 'Right ▶', detail: 'Field to my right' },
+            ]}
+            value={setup.side}
+            onChange={(side) => setupStore.set((s) => ({ ...s, side }))}
+          />
+          <Button title={setup.demo ? 'Start demo here' : 'Start here'} kind={maps ? 'secondary' : 'primary'} big onPress={start} />
+        </Card>
+      )}
     </ScrollView>
   );
 }
-
-/** Gap choices between neighboring fields, in display units. */
-const GAPS = [3, 5, 10];
 
 const styles = StyleSheet.create({
   wrap: { padding: 20, gap: 12, paddingBottom: 48 },

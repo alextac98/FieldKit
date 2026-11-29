@@ -20,7 +20,7 @@ export default function Home() {
   }, []);
 
   const go = (demo: boolean) => {
-    setupStore.set((s) => ({ ...s, demo }));
+    setupStore.set((s) => ({ ...s, demo, plan: null, sourceId: null }));
     router.push('/setup');
   };
 
@@ -49,11 +49,14 @@ export default function Home() {
           <T size={18} weight="700">
             Your fields
           </T>
-          {saved.fields.map((f) => (
+          {saved.fields.map((f) => {
+            const tag = f.grade ? GRADE_COPY[f.grade].short : 'Planned';
+            const tagColor = f.grade ? gradeColorOf(f.grade, t) : t.accent;
+            return (
             <Pressable
               key={f.id}
               accessibilityRole="button"
-              accessibilityLabel={`${f.name}, ${GRADE_COPY[f.grade].short}`}
+              accessibilityLabel={`${f.name}, ${tag}`}
               accessibilityHint="Opens the saved field"
               onPress={() => router.push({ pathname: '/field/[id]', params: { id: f.id } })}
               style={({ pressed }) => [
@@ -65,14 +68,14 @@ export default function Home() {
                 <T muted size={13}>
                   {new Date(f.savedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ·{' '}
                   {f.template.name}
-                  {f.fields > 1 ? ` · ${f.fields} fields` : ''}
                 </T>
               </View>
-              <T weight="700" size={14} style={{ color: gradeColorOf(f.grade, t) }}>
-                {GRADE_COPY[f.grade].short}
+              <T weight="700" size={14} style={{ color: tagColor }}>
+                {tag}
               </T>
             </Pressable>
-          ))}
+            );
+          })}
         </View>
       )}
 
@@ -80,10 +83,11 @@ export default function Home() {
         <T size={18} weight="700">
           How it works
         </T>
-        <T>1. Stand where the first corner goes and hold still for a few seconds. Put down cone A.</T>
-        <T>2. Walk down the sideline in the direction you want. The app tells you when to stop for cone B.</T>
-        <T>3. Follow the arrows to each remaining cone. When you get close, it switches to a close-up view.</T>
-        <T>4. Walk back to a cone you already placed when asked. This lets the app check its own drift.</T>
+        <T>1. Put the field on the map: drag it, turn it, line it up with the grass. You can do this at home.</T>
+        <T>2. At the field, walk to the nearest corner and hold still for a few seconds. Put down cone A.</T>
+        <T>3. Walk to corner B. The app keeps the direction from your plan and tells you when to stop.</T>
+        <T>4. Follow the arrows to each remaining cone. When you get close, it switches to a close-up view.</T>
+        <T>5. Walk back to a cone you already placed when asked. This lets the app check its own drift.</T>
         <T muted size={14}>
           Phone GPS is good to about a meter or two, so expect cones to be within roughly a meter of the right spot,
           depending on your phone. That’s fine for pickup. The final check shows how well it went.

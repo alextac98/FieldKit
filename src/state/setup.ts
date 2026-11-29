@@ -1,28 +1,23 @@
-import { type ConeSet, type FieldTemplate, TEMPLATES, YARD } from '../core/templates';
+import type { FieldPlan } from '../core/plan';
+import { type ConeSet, type FieldTemplate, TEMPLATES } from '../core/templates';
 import type { FieldSide, UnitSystem } from '../core/types';
 import { Store } from './store';
 
-/** Where the user planned the field on the map (optional). */
-export interface FieldPlan {
-  /** Planned corner A. */
-  cornerA: { lat: number; lon: number };
-  /** Bearing from A toward B, degrees clockwise from north. */
-  bearing: number;
-}
+export type { FieldPlan };
 
 export interface Setup {
   template: FieldTemplate;
   coneSet: ConeSet;
+  /** Which side of A→B the field is on. Only used without a map plan. */
   side: FieldSide;
   units: UnitSystem;
-  /** Fields side by side (1–4). */
-  fields: number;
-  /** Gap between neighboring fields, m. */
-  gap: number;
   demo: boolean;
   demoAuto: boolean;
   voice: boolean;
+  /** Where the field goes, placed on the map. Null: set up from where you stand. */
   plan: FieldPlan | null;
+  /** The saved field this setup came from (a saved plan is replaced when it's set up). */
+  sourceId: string | null;
 }
 
 export const setupStore = new Store<Setup>({
@@ -30,10 +25,9 @@ export const setupStore = new Store<Setup>({
   coneSet: 'standard',
   side: 'right',
   units: TEMPLATES[0].units,
-  fields: 1,
-  gap: 5 * YARD,
   demo: false,
   demoAuto: true,
   voice: true,
   plan: null,
+  sourceId: null,
 });

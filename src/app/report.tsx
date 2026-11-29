@@ -78,48 +78,19 @@ export default function ReportScreen() {
 
       <View style={{ height: 320, borderRadius: 16, overflow: 'hidden' }}>
         {showMap && mapsAvailable() ? (
-          <FieldMap
-            snapshot={{ cones: snap.cones }}
-            template={setup.template}
-            side={setup.side}
-            plan={null}
-            fields={setup.fields}
-            gap={setup.gap}
-          />
+          <FieldMap snapshot={{ cones: snap.cones }} template={setup.template} plan={null} />
         ) : (
           <FieldDiagram
             snapshot={{ cones: snap.cones }}
             template={setup.template}
-            side={setup.side}
+            side={snap.side}
             width={width - 32}
             height={320}
-            fields={setup.fields}
-            gap={setup.gap}
           />
         )}
       </View>
       {mapsAvailable() && (
         <Button title={showMap ? 'Show diagram' : 'Show on map'} kind="ghost" onPress={() => setShowMap(!showMap)} />
-      )}
-
-      {report.fields.length > 1 && (
-        <Card style={{ gap: 6 }}>
-          <T size={18} weight="700">
-            Fields
-          </T>
-          {report.fields.map((f) => (
-            <View key={f.field} style={styles.row}>
-              <T>Field {f.field}</T>
-              <T weight="700" style={{ color: gradeColorOf(f.grade, t) }}>
-                {GRADE_COPY[f.grade].short}
-                {f.typicalExpected != null ? <T muted> · about {d(f.typicalExpected)}</T> : null}
-              </T>
-            </View>
-          ))}
-          <T muted size={13}>
-            Later fields are checked on their own shape. Being a hair off parallel to field 1 doesn&apos;t matter.
-          </T>
-        </Card>
       )}
 
       {report.adjustments.length > 0 && (
@@ -148,26 +119,33 @@ export default function ReportScreen() {
         <T muted size={13}>
           Estimated from the sensors, not measured with a tape.
         </T>
-        {report.measurements.map((m, i) => (
-          <View key={m.name}>
-            {report.fields.length > 1 && report.measurements[i - 1]?.field !== m.field && (
-              <T weight="700" style={{ marginTop: 6 }}>
-                Field {m.field}
-              </T>
-            )}
-            <View style={styles.row}>
-              <T>{m.name.replace('–', ' to ')}</T>
-              <T style={{ fontVariant: ['tabular-nums'] }}>
-                {d(m.measured)} <T muted>(should be {d(m.expected)})</T>
-              </T>
-            </View>
+        {report.measurements.map((m) => (
+          <View key={m.name} style={styles.row}>
+            <T>{m.name.replace('–', ' to ')}</T>
+            <T style={{ fontVariant: ['tabular-nums'] }}>
+              {d(m.measured)} <T muted>(should be {d(m.expected)})</T>
+            </T>
           </View>
         ))}
         {report.diagonalDifference != null && (
           <View style={styles.row}>
-            <T>{report.fields.length > 1 ? 'Diagonals differ by (worst field)' : 'Diagonals differ by'}</T>
+            <T>Diagonals differ by</T>
             <T style={{ fontVariant: ['tabular-nums'] }}>{d(report.diagonalDifference)}</T>
           </View>
+        )}
+        {report.vsPlan && (
+          <>
+            <View style={styles.row}>
+              <T>Corner A from the planned spot</T>
+              <T style={{ fontVariant: ['tabular-nums'] }}>{d(report.vsPlan.offset)}</T>
+            </View>
+            <View style={styles.row}>
+              <T>Direction vs. plan</T>
+              <T style={{ fontVariant: ['tabular-nums'] }}>
+                {Math.abs(report.vsPlan.angle) < 0.05 ? '0°' : `${Math.abs(report.vsPlan.angle).toFixed(1)}° ${report.vsPlan.angle > 0 ? 'clockwise' : 'counterclockwise'}`}
+              </T>
+            </View>
+          </>
         )}
         {report.closures.map((c) => (
           <View key={`${c.coneId}-${c.error}`} style={styles.row}>
