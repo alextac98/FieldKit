@@ -1,4 +1,4 @@
-# Cone Setter
+# FieldKit
 
 Lay out an Ultimate Frisbee field with just your phone. Place the field on a satellite map, then walk it while the app tells you where each cone goes.
 

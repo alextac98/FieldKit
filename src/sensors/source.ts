@@ -51,13 +51,13 @@ export async function ensurePreciseLocation(): Promise<PermissionResult> {
   if (Platform.OS === 'android' && perm.android?.accuracy === 'coarse') {
     return {
       ok: false,
-      message: 'Cone Setter needs precise location. In Settings → Apps → Cone Setter → Permissions → Location, turn on "Use precise location".',
+      message: 'FieldKit needs precise location. In Settings → Apps → FieldKit → Permissions → Location, turn on "Use precise location".',
     };
   }
   if (Platform.OS === 'ios' && perm.ios?.accuracy === 'reduced' && FieldSensors) {
     const r = await FieldSensors.requestTemporaryFullAccuracyAsync('FieldLayout');
     if (r !== 'full') {
-      return { ok: false, message: 'Cone Setter needs Precise Location. Turn it on in Settings → Cone Setter → Location.' };
+      return { ok: false, message: 'FieldKit needs Precise Location. Turn it on in Settings → FieldKit → Location.' };
     }
   }
   return { ok: true };

@@ -1,7 +1,7 @@
 Pod::Spec.new do |s|
   s.name           = 'FieldSensors'
   s.version        = '1.0.0'
-  s.summary        = 'GNSS and IMU capture for Cone Setter'
+  s.summary        = 'GNSS and IMU capture for FieldKit'
   s.description    = 'Streams GPS fixes and device motion with monotonic timestamps and writes sensor logs.'
   s.author         = ''
   s.homepage       = 'https://docs.expo.dev/modules/'

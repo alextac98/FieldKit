@@ -61,7 +61,7 @@ describe('saved fields', () => {
     const p = toSavedPlan(saved.plan, settings, { id: 'p', name: 'Next week', savedAt: new Date() });
     assert.equal(p.status, 'planned');
     assert.equal(savedView(p), null);
-    assert.match(shareText(p), /Planned with Cone Setter/);
+    assert.match(shareText(p), /Planned with FieldKit/);
   });
 
   it('refuses a layout without corners A and B', () => {

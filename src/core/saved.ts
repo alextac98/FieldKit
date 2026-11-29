@@ -173,7 +173,7 @@ export function shareText(s: SavedField): string {
     `${t.name}: ${dim(t.length)} × ${dim(t.width)}${t.endZone > 0 ? `, end zones ${dim(t.endZone)}` : ''}`,
     `Middle of the field: https://maps.google.com/?q=${lat},${lon}`,
     `Long sides run ${compass(b)}–${compass(b + 180)} (${Math.round(b)}°).`,
-    s.status === 'planned' ? 'Planned with Cone Setter.' : 'Set up with Cone Setter.',
+    s.status === 'planned' ? 'Planned with FieldKit.' : 'Set up with FieldKit.',
   ];
   return lines.join('\n');
 }

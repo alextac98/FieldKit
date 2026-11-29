@@ -15,7 +15,7 @@ export default function RootLayout() {
           headerTitleStyle: { fontWeight: '700' },
           contentStyle: { backgroundColor: t.bg },
         }}>
-        <Stack.Screen name="index" options={{ title: 'Cone Setter' }} />
+        <Stack.Screen name="index" options={{ title: 'FieldKit' }} />
         <Stack.Screen name="setup" options={{ title: 'New field' }} />
         <Stack.Screen name="plan" options={{ title: 'Place the field' }} />
         <Stack.Screen name="layout" options={{ title: 'Place cones', gestureEnabled: false }} />

@@ -31,14 +31,14 @@ export default function Home() {
           Set up an Ultimate field with just your phone.
         </T>
         <T muted size={16}>
-          Walk the field, and Cone Setter tells you where each cone goes. No tape measure needed.
+          Walk the field, and FieldKit tells you where each cone goes. No tape measure needed.
         </T>
       </View>
 
       <Button title="Set up a field" big onPress={() => go(false)} disabled={!hasSensors} />
       {!hasSensors && (
         <T muted size={13}>
-          Real sensors need the Cone Setter app build (not Expo Go or web). Demo mode still works.
+          Real sensors need the FieldKit app build (not Expo Go or web). Demo mode still works.
         </T>
       )}
       <Button title="Try the demo" kind="secondary" onPress={() => go(true)} />
